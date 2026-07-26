@@ -1,19 +1,19 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/transaction.dart';
 
 class SmsService {
   static const platform = MethodChannel('com.example.expense_calc/sms');
 
-  Future<List<Transaction>> getAllSms() async {
+  Future<List<Transaction>> getAllSms({int days = 90}) async {
     try {
-      // Call native Android method to get SMS with time limit (last 90 days)
       final List<dynamic> result = await platform.invokeMethod('getRecentSms', {
-        'days': 90,
+        'days': days,
       });
+      debugPrint('SmsService: Received ${result.length} raw SMS from platform (last $days days)');
       return parseBankSms(result);
     } catch (e) {
-      print('Error reading SMS: $e');
-      // Return sample data as fallback
+      debugPrint('Error reading SMS: $e');
       return _getSampleTransactions();
     }
   }
@@ -51,70 +51,49 @@ class SmsService {
   List<Transaction> parseBankSms(List<dynamic> messages) {
     List<Transaction> transactions = [];
 
-    // First pass: filter messages by sender to reduce processing
-    List<dynamic> bankMessages = messages.where((message) {
-      String sender = (message['sender'] as String?)?.toLowerCase() ?? '';
-      return _isBankSender(sender);
-    }).toList();
-
-    // Second pass: parse only bank messages
-    for (var message in bankMessages) {
+    for (var message in messages) {
       Transaction? transaction = parseSingleSms(message);
       if (transaction != null) {
         transactions.add(transaction);
       }
     }
 
+    debugPrint(
+      'SmsService: Parsed ${transactions.length} transactions from ${messages.length} SMS',
+    );
     return transactions;
   }
 
-  bool _isBankSender(String sender) {
-    // Quick check for common bank sender patterns
-    List<String> bankSenderPatterns = [
-      'sbi',
-      'hdfc',
-      'icici',
-      'axis',
-      'pnb',
-      'bank',
-      'bob',
-      'kotak',
-      'idbi',
-      'union',
-      'canara',
-      'indian',
-      'federal',
-    ];
-
-    return bankSenderPatterns.any((pattern) => sender.contains(pattern));
-  }
-
   Transaction? parseSingleSms(dynamic message) {
-    // Platform channel returns SMS data as Map
     if (message is! Map) return null;
 
     String body = (message['body'] as String?)?.toLowerCase() ?? '';
     String sender = message['sender'] as String? ?? 'Unknown';
+    String senderLower = sender.toLowerCase();
 
-    // Check if it's a bank SMS
-    if (!_isBankSms(sender, body)) {
+    if (!_isBankSms(senderLower, body)) {
       return null;
     }
 
-    // Extract amount
     double? amount = _extractAmount(body);
-    if (amount == null) return null;
+    if (amount == null) {
+      debugPrint('SmsService: Skipped SMS (no amount) from "$sender": ${body.substring(0, body.length > 80 ? 80 : body.length)}');
+      return null;
+    }
 
-    // Determine type
     String type = _determineTransactionType(body);
+    if (type == 'unknown') {
+      debugPrint('SmsService: Skipped SMS (unknown type) from "$sender": ${body.substring(0, body.length > 80 ? 80 : body.length)}');
+      return null;
+    }
 
-    // Extract date
     DateTime date = DateTime.fromMillisecondsSinceEpoch(
       message['date'] as int? ?? DateTime.now().millisecondsSinceEpoch,
     );
 
-    // Identify bank
-    String bank = _identifyBank(sender, body);
+    String bank = _identifyBank(senderLower, body);
+
+    debugPrint('SmsService: Parsed transaction - $bank $type ₹$amount from "$sender"');
 
     return Transaction(
       sender: sender,
@@ -127,116 +106,119 @@ class SmsService {
   }
 
   bool _isBankSms(String sender, String body) {
-    // Common bank keywords
-    List<String> bankKeywords = [
-      'sbi',
-      'hdfc',
-      'icici',
-      'axis',
-      'pnb',
-      'bank',
-      'debit',
-      'credit',
-      'transaction',
-      'account',
-      'balance',
-      'atm',
-      'card',
+    List<String> senderBankPatterns = [
+      'sbi', 'hdfc', 'icici', 'axis', 'pnb', 'bank', 'bob', 'kotak',
+      'idbi', 'union', 'canara', 'indian', 'federal', 'paytm', 'yono',
+      'csp', 'imps', 'neft', 'upi', 'bhim',
     ];
 
-    return bankKeywords.any(
-      (keyword) =>
-          body.contains(keyword) || sender.toLowerCase().contains(keyword),
+    bool senderMatch = senderBankPatterns.any(
+      (pattern) => sender.contains(pattern),
     );
+
+    List<String> bodyKeywords = [
+      'debit', 'credit', 'credited', 'debited', 'transaction',
+      'account', 'a/c', 'a/c.', 'avl bal', 'available balance',
+      'atm', 'upi', 'neft', 'imps', 'rtgs',
+    ];
+
+    bool bodyMatch = bodyKeywords.any(
+      (keyword) => body.contains(keyword),
+    );
+
+    return senderMatch || bodyMatch;
   }
 
   double? _extractAmount(String body) {
-    // Enhanced pattern to handle various formats including the user's example
-    // Patterns: Rs. 100.00, INR 500, ₹500, Rs.40.00, etc.
     RegExp amountRegex = RegExp(
-      r'(?:rs\.?|inr|₹)\s*(\d+(?:,\d{3})*(?:\.\d{2})?)',
+      r'(?:rs\.?|inr|₹|amt\.?|amount[:\s]*)\s*(\d+(?:,\d{2,3})*(?:\.\d{1,2})?)',
       caseSensitive: false,
     );
     Match? match = amountRegex.firstMatch(body);
 
     if (match != null) {
       String amountStr = match.group(1)?.replaceAll(',', '') ?? '';
-      return double.tryParse(amountStr);
+      double? amount = double.tryParse(amountStr);
+      if (amount != null && amount > 0) return amount;
     }
 
-    return null;
-  }
-
-  DateTime? _extractDate(String body) {
-    // Extract date from SMS format like (2025:09:07 07:15:17)
-    RegExp dateRegex = RegExp(
-      r'\((\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\)',
+    RegExp debitRegex = RegExp(
+      r'(?:dr\.?|debited)\s*(?:of\s*)?(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{2,3})*(?:\.\d{1,2})?)',
+      caseSensitive: false,
     );
-    Match? match = dateRegex.firstMatch(body);
-
-    if (match != null) {
-      int year = int.parse(match.group(1)!);
-      int month = int.parse(match.group(2)!);
-      int day = int.parse(match.group(3)!);
-      int hour = int.parse(match.group(4)!);
-      int minute = int.parse(match.group(5)!);
-      int second = int.parse(match.group(6)!);
-
-      return DateTime(year, month, day, hour, minute, second);
-    }
-
-    // Fallback: look for other date formats
-    RegExp fallbackDateRegex = RegExp(r'(\d{2})[/-](\d{2})[/-](\d{4})');
-    Match? fallbackMatch = fallbackDateRegex.firstMatch(body);
-
-    if (fallbackMatch != null) {
-      int day = int.parse(fallbackMatch.group(1)!);
-      int month = int.parse(fallbackMatch.group(2)!);
-      int year = int.parse(fallbackMatch.group(3)!);
-
-      return DateTime(year, month, day);
+    Match? debitMatch = debitRegex.firstMatch(body);
+    if (debitMatch != null) {
+      String amountStr = debitMatch.group(1)?.replaceAll(',', '') ?? '';
+      double? amount = double.tryParse(amountStr);
+      if (amount != null && amount > 0) return amount;
     }
 
     return null;
   }
 
   String _determineTransactionType(String body) {
-    // Handle specific patterns from user's example
-    if (body.contains('dr.') ||
-        body.contains('debit') ||
-        body.contains('debited') ||
-        body.contains('withdrawn') ||
-        body.contains('spent') ||
-        body.contains('charged')) {
-      return 'debit';
-    } else if (body.contains('cr.') ||
-        body.contains('credit') ||
-        body.contains('credited') ||
-        body.contains('deposited') ||
-        body.contains('received') ||
-        body.contains('added')) {
-      return 'credit';
+    List<String> debitPatterns = [
+      'dr.', 'debit', 'debited', 'withdrawn', 'spent', 'charged',
+      'sent', 'paid', 'transferred', 'payment', 'purchase',
+    ];
+
+    List<String> creditPatterns = [
+      'cr.', 'credit', 'credited', 'deposited', 'received', 'added',
+      'refund', 'cashback',
+    ];
+
+    for (var pattern in debitPatterns) {
+      if (body.contains(pattern)) return 'debit';
+    }
+    for (var pattern in creditPatterns) {
+      if (body.contains(pattern)) return 'credit';
     }
 
-    // Check for amount patterns that might indicate transaction type
-    // If message contains "from A/C" it's likely a debit
-    if (body.contains('from a/c') || body.contains('from account')) {
+    if (body.contains('from a/c') || body.contains('from account') ||
+        body.contains('from acct')) {
       return 'debit';
     }
-    // If message contains "to" followed by recipient, it might be a credit
-    if (body.contains('credited to') || body.contains('transferred to')) {
+    if (body.contains('to a/c') || body.contains('to account') ||
+        body.contains('to acct')) {
       return 'credit';
     }
 
     return 'unknown';
   }
 
-  String _identifyBank(String sender, String body) {
-    if (sender.contains('SBI') || body.contains('sbi')) return 'SBI';
-    if (sender.contains('HDFC') || body.contains('hdfc')) return 'HDFC';
-    if (sender.contains('ICICI') || body.contains('icici')) return 'ICICI';
-    if (sender.contains('AXIS') || body.contains('axis')) return 'AXIS';
-    if (sender.contains('PNB') || body.contains('pnb')) return 'PNB';
+  String _identifyBank(String senderLower, String body) {
+    // Prioritize sender address - it's the bank that sent the SMS (your bank)
+    if (senderLower.contains('sbi')) return 'SBI';
+    if (senderLower.contains('hdfc')) return 'HDFC';
+    if (senderLower.contains('icici')) return 'ICICI';
+    if (senderLower.contains('axis')) return 'AXIS';
+    if (senderLower.contains('pnb')) return 'PNB';
+    if (senderLower.contains('bob')) return 'BOB';
+    if (senderLower.contains('kotak') || senderLower.contains('kmb')) return 'KOTAK';
+    if (senderLower.contains('idbi')) return 'IDBI';
+    if (senderLower.contains('union')) return 'UNION BANK';
+    if (senderLower.contains('canara')) return 'CANARA';
+    if (senderLower.contains('federal')) return 'FEDERAL';
+    if (senderLower.contains('indian')) return 'INDIAN BANK';
+    if (senderLower.contains('paytm')) return 'PAYTM';
+    if (senderLower.contains('yono')) return 'SBI';
+
+    // Fallback to message body only if sender doesn't match any known bank
+    String bodyLower = body.toLowerCase();
+    if (bodyLower.contains('sbi') || bodyLower.contains('yono')) return 'SBI';
+    if (bodyLower.contains('hdfc')) return 'HDFC';
+    if (bodyLower.contains('icici')) return 'ICICI';
+    if (bodyLower.contains('axis')) return 'AXIS';
+    if (bodyLower.contains('pnb')) return 'PNB';
+    if (bodyLower.contains('bob')) return 'BOB';
+    if (bodyLower.contains('kotak')) return 'KOTAK';
+    if (bodyLower.contains('idbi')) return 'IDBI';
+    if (bodyLower.contains('union')) return 'UNION BANK';
+    if (bodyLower.contains('canara')) return 'CANARA';
+    if (bodyLower.contains('federal')) return 'FEDERAL';
+    if (bodyLower.contains('indian bank')) return 'INDIAN BANK';
+    if (bodyLower.contains('paytm')) return 'PAYTM';
+
     return 'Unknown Bank';
   }
 
@@ -248,7 +230,7 @@ class SmsService {
         throw Exception('SMS permission not granted');
       }
     } catch (e) {
-      print('Error requesting SMS permission: $e');
+      debugPrint('Error requesting SMS permission: $e');
       throw Exception('SMS permission not granted');
     }
   }

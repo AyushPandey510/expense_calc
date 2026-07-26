@@ -78,11 +78,6 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
             val contentResolver: ContentResolver = activity.contentResolver
             val uri: Uri = Telephony.Sms.CONTENT_URI
 
-            // Calculate date threshold (current time minus N days)
-            val currentTime = System.currentTimeMillis()
-            val daysInMillis = days * 24 * 60 * 60 * 1000L
-            val dateThreshold = currentTime - daysInMillis
-
             val projection = arrayOf(
                 Telephony.Sms._ID,
                 Telephony.Sms.ADDRESS,
@@ -91,9 +86,19 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
                 Telephony.Sms.TYPE
             )
 
-            // Add date filter to only get recent SMS
-            val selection = "${Telephony.Sms.DATE} > ?"
-            val selectionArgs = arrayOf(dateThreshold.toString())
+            val selection: String?
+            val selectionArgs: Array<String>?
+
+            if (days > 0) {
+                val currentTime = System.currentTimeMillis()
+                val daysInMillis = days * 24 * 60 * 60 * 1000L
+                val dateThreshold = currentTime - daysInMillis
+                selection = "${Telephony.Sms.DATE} > ?"
+                selectionArgs = arrayOf(dateThreshold.toString())
+            } else {
+                selection = null
+                selectionArgs = null
+            }
 
             val cursor: Cursor? = contentResolver.query(
                 uri,

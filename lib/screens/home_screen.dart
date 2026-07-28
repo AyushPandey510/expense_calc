@@ -4,6 +4,7 @@ import '../services/sms_service.dart';
 import '../services/database_service.dart';
 import '../models/transaction.dart';
 import 'transactions_screen.dart';
+import 'manual_entry_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -20,6 +21,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _isLoading = false;
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
+  void Function()? _dbListener;
 
   static const double _radius = 20;
 
@@ -33,10 +35,17 @@ class _HomeScreenState extends State<HomeScreen>
     _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
     _loadTransactions();
     _startSmsListener();
+    _dbListener = () {
+      if (mounted) _loadTransactions();
+    };
+    DatabaseService.changeNotifier.addListener(_dbListener!);
   }
 
   @override
   void dispose() {
+    if (_dbListener != null) {
+      DatabaseService.changeNotifier.removeListener(_dbListener!);
+    }
     _animController.dispose();
     super.dispose();
   }
@@ -551,7 +560,7 @@ class _HomeScreenState extends State<HomeScreen>
       ),
       actions: [
         Padding(
-          padding: const EdgeInsets.only(right: 20),
+          padding: const EdgeInsets.only(right: 4),
           child: IconButton(
             icon: Container(
               padding: const EdgeInsets.all(9),
@@ -560,18 +569,37 @@ class _HomeScreenState extends State<HomeScreen>
                 borderRadius: BorderRadius.circular(13),
                 border: Border.all(color: context.colors.line),
               ),
+              child: Icon(
+                Icons.add_rounded,
+                color: context.colors.primary,
+                size: 18,
+              ),
+            ),
+            tooltip: 'Add Transaction',
+            onPressed: () => showManualEntrySheet(context),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(right: 20),
+          child: IconButton(
+            icon: Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: context.colors.primary,
+                borderRadius: BorderRadius.circular(13),
+              ),
               child: _isLoading
                   ? SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: context.colors.primary,
+                        color: Colors.white,
                       ),
                     )
-                  : Icon(
+                  : const Icon(
                       Icons.sync_rounded,
-                      color: context.colors.primary,
+                      color: Colors.white,
                       size: 18,
                     ),
             ),
@@ -618,7 +646,6 @@ class _HomeScreenState extends State<HomeScreen>
                       ? _buildEmptyState()
                       : _buildRecentList(),
                   const SizedBox(height: 22),
-                  _buildQuickActions(),
                 ],
               ),
             ),
@@ -905,48 +932,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  // ---------------------------------------------------------------------
-  // Quick actions — sync, add manually, scan QR, view reports.
-  // ---------------------------------------------------------------------
-  Widget _buildQuickActions() {
-    return Row(
-      children: [
-        Expanded(
-          flex: 1,
-          child: _QuickActionButton(
-            icon: Icons.send_rounded,
-            filled: true,
-            onTap: _isLoading ? null : _showSyncSheet,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _QuickActionButton(
-            icon: Icons.add_rounded,
-            onTap: () => _showSnack('Manual entry coming soon'),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _QuickActionButton(
-            icon: Icons.qr_code_scanner_rounded,
-            onTap: () => _showSnack('QR scan coming soon'),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _QuickActionButton(
-            icon: Icons.description_rounded,
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (context) => const TransactionsScreen(),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 // ---------------------------------------------------------------------
@@ -1125,51 +1110,4 @@ class _RecentTransactionRow extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------------
-// Quick action circular button (used in the row above the nav bar).
-// ---------------------------------------------------------------------
-class _QuickActionButton extends StatelessWidget {
-  final IconData icon;
-  final VoidCallback? onTap;
-  final bool filled;
 
-  const _QuickActionButton({
-    required this.icon,
-    required this.onTap,
-    this.filled = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: filled ? context.colors.primary : context.colors.surface,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Container(
-          height: 52,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: filled ? null : Border.all(color: context.colors.line),
-            boxShadow: filled
-                ? [
-                    BoxShadow(
-                      color: context.colors.primary.withValues(alpha: 0.28),
-                      blurRadius: 14,
-                      offset: const Offset(0, 6),
-                    ),
-                  ]
-                : null,
-          ),
-          alignment: Alignment.center,
-          child: Icon(
-            icon,
-            size: 20,
-            color: filled ? Colors.white : context.colors.primary,
-          ),
-        ),
-      ),
-    );
-  }
-}

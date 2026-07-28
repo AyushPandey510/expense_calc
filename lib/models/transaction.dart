@@ -3,9 +3,10 @@ class Transaction {
   final String sender;
   final String message;
   final double amount;
-  final String type; // 'credit' or 'debit'
+  final String type;
   final DateTime date;
   final String bank;
+  final String? label;
 
   Transaction({
     this.id,
@@ -15,7 +16,30 @@ class Transaction {
     required this.type,
     required this.date,
     required this.bank,
+    this.label,
   });
+
+  Transaction copyWith({
+    int? id,
+    String? sender,
+    String? message,
+    double? amount,
+    String? type,
+    DateTime? date,
+    String? bank,
+    String? label,
+  }) {
+    return Transaction(
+      id: id ?? this.id,
+      sender: sender ?? this.sender,
+      message: message ?? this.message,
+      amount: amount ?? this.amount,
+      type: type ?? this.type,
+      date: date ?? this.date,
+      bank: bank ?? this.bank,
+      label: label ?? this.label,
+    );
+  }
 
   Map<String, dynamic> toMap() {
     return {
@@ -26,6 +50,7 @@ class Transaction {
       'type': type,
       'date': date.toIso8601String(),
       'bank': bank,
+      'label': label,
     };
   }
 
@@ -38,11 +63,12 @@ class Transaction {
       type: map['type'],
       date: DateTime.parse(map['date']),
       bank: map['bank'],
+      label: map['label'],
     );
   }
 
   @override
   String toString() {
-    return 'Transaction(id: $id, sender: $sender, amount: $amount, type: $type, date: $date, bank: $bank)';
+    return 'Transaction(id: $id, sender: $sender, amount: $amount, type: $type, date: $date, bank: $bank, label: $label)';
   }
 }

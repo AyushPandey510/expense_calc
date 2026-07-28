@@ -1,10 +1,13 @@
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../models/transaction.dart' as transaction_model;
 
 class DatabaseService {
   static final DatabaseService _instance = DatabaseService._internal();
+  static final ValueNotifier<int> changeNotifier = ValueNotifier<int>(0);
   static Database? _database;
+  static Future<void>? _dbInitFuture;
 
   factory DatabaseService() => _instance;
 
@@ -12,7 +15,8 @@ class DatabaseService {
 
   Future<Database> get database async {
     if (_database != null) return _database!;
-    _database = await _initDatabase();
+    _dbInitFuture ??= _initDatabase().then((db) => _database = db);
+    await _dbInitFuture;
     return _database!;
   }
 
@@ -20,7 +24,7 @@ class DatabaseService {
     String path = join(await getDatabasesPath(), 'transactions.db');
     return await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -35,7 +39,8 @@ class DatabaseService {
         amount REAL NOT NULL,
         type TEXT NOT NULL,
         date TEXT NOT NULL,
-        bank TEXT NOT NULL
+        bank TEXT NOT NULL,
+        label TEXT
       )
     ''');
     await db.execute(
@@ -67,17 +72,29 @@ class DatabaseService {
         'CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_dedup ON transactions(sender, amount, date, type)',
       );
     }
+    if (oldVersion < 3) {
+      try {
+        await db.execute('ALTER TABLE transactions ADD COLUMN label TEXT');
+      } catch (_) {
+        // column may already exist if onCreate created it at v3
+      }
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_transactions_label ON transactions(label)',
+      );
+    }
   }
 
   Future<int> insertTransaction(
     transaction_model.Transaction transaction,
   ) async {
     Database db = await database;
-    return await db.insert(
+    final id = await db.insert(
       'transactions',
       transaction.toMap(),
       conflictAlgorithm: ConflictAlgorithm.ignore,
     );
+    changeNotifier.value++;
+    return id;
   }
 
   Future<void> insertTransactions(
@@ -93,6 +110,7 @@ class DatabaseService {
       );
     }
     await batch.commit(noResult: true);
+    changeNotifier.value++;
   }
 
   Future<List<transaction_model.Transaction>> getAllTransactions() async {
@@ -136,6 +154,58 @@ class DatabaseService {
     return (result.first['total'] as num?)?.toDouble() ?? 0.0;
   }
 
+  Future<Map<String, double>> getSpendingByLabel(
+    DateTime start,
+    DateTime end,
+  ) async {
+    Database db = await database;
+    List<Map<String, dynamic>> result = await db.rawQuery(
+      '''
+      SELECT label, SUM(ABS(amount)) as total
+      FROM transactions
+      WHERE label IS NOT NULL AND label != '' AND date BETWEEN ? AND ?
+      GROUP BY label
+    ''',
+      [start.toIso8601String(), end.toIso8601String()],
+    );
+
+    Map<String, double> spendingByLabel = {};
+    for (var row in result) {
+      final label = row['label'] as String? ?? 'Unknown';
+      final total = (row['total'] as num?)?.toDouble() ?? 0.0;
+      spendingByLabel[label] = total;
+    }
+    return spendingByLabel;
+  }
+
+  Future<Map<String, Map<String, dynamic>>> getLabelStats(
+    DateTime start,
+    DateTime end,
+  ) async {
+    Database db = await database;
+    List<Map<String, dynamic>> result = await db.rawQuery(
+      '''
+      SELECT label, COUNT(*) as count, SUM(ABS(amount)) as total, AVG(ABS(amount)) as average
+      FROM transactions
+      WHERE label IS NOT NULL AND label != '' AND date BETWEEN ? AND ?
+      GROUP BY label
+      ORDER BY total DESC
+    ''',
+      [start.toIso8601String(), end.toIso8601String()],
+    );
+
+    Map<String, Map<String, dynamic>> stats = {};
+    for (var row in result) {
+      final label = row['label'] as String;
+      stats[label] = {
+        'count': row['count'] as int,
+        'total': (row['total'] as num).toDouble(),
+        'average': (row['average'] as num).toDouble(),
+      };
+    }
+    return stats;
+  }
+
   Future<Map<String, double>> getSpendingByBank(
     DateTime start,
     DateTime end,
@@ -160,14 +230,36 @@ class DatabaseService {
     return spendingByBank;
   }
 
+  Future<void> updateTransactionLabel(int id, String? label) async {
+    Database db = await database;
+    await db.update(
+      'transactions',
+      {'label': label},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    changeNotifier.value++;
+  }
+
+  Future<List<String>> getDistinctLabels() async {
+    Database db = await database;
+    final result = await db.rawQuery(
+      'SELECT DISTINCT label FROM transactions WHERE label IS NOT NULL AND label != "" AND label != "null" ORDER BY label',
+    );
+    return result.map((r) => r['label'] as String).toList();
+  }
+
   Future<void> deleteAllTransactions() async {
     Database db = await database;
     await db.delete('transactions');
+    changeNotifier.value++;
   }
 
   Future<int> deleteTransaction(int id) async {
     Database db = await database;
-    return await db.delete('transactions', where: 'id = ?', whereArgs: [id]);
+    final rows = await db.delete('transactions', where: 'id = ?', whereArgs: [id]);
+    changeNotifier.value++;
+    return rows;
   }
 
   Future<int> deleteTransactionsByDateRange(
@@ -175,10 +267,12 @@ class DatabaseService {
     DateTime end,
   ) async {
     Database db = await database;
-    return await db.delete(
+    final rows = await db.delete(
       'transactions',
       where: 'date BETWEEN ? AND ?',
       whereArgs: [start.toIso8601String(), end.toIso8601String()],
     );
+    changeNotifier.value++;
+    return rows;
   }
 }

@@ -2,6 +2,18 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/transaction.dart';
 
+/// Parses raw SMS into bank [Transaction]s.
+///
+/// Filtering pipeline (each stage must pass in order):
+///   1. Sender/body looks like a bank                   -> _isBankSms
+///   2. Reject promotional / marketing phrasing         -> _isPromotional
+///   3. Reject telecom/OTP/registration payloads        -> _isNonBankingNotification
+///   4. Reject failed or pending transactions           -> _isFailedOrPending
+///   5. Require genuine transaction evidence            -> _hasTransactionEvidence
+///   6. Extract amount (ignoring promos & balances)     -> _extractAmount
+///   7. Determine debit/credit direction strictly       -> _determineTransactionType
+///
+/// A message only becomes a Transaction if it survives all stages.
 class SmsService {
   static const platform = MethodChannel('com.example.expense_calc/sms');
 
@@ -14,141 +26,279 @@ class SmsService {
       return parseBankSms(result);
     } catch (e) {
       debugPrint('Error reading SMS: $e');
-      return _getSampleTransactions();
+      return []; // Return empty list on failure — no dummy data
     }
-  }
-
-  List<Transaction> _getSampleTransactions() {
-    return [
-      Transaction(
-        sender: 'BOB',
-        message:
-            'Rs.40.00 Dr. from A/C XXXXXX5916 and Cr. to paytmqr6mqqso@ptys. Ref:561606794954. AvlBal:Rs3244.77(2025:09:07 07:15:17)',
-        amount: 40.0,
-        type: 'debit',
-        date: DateTime.now().subtract(const Duration(days: 1)),
-        bank: 'BOB',
-      ),
-      Transaction(
-        sender: 'SBI',
-        message: 'Rs.500.00 credited to A/c ...1234 on 15-09-2024',
-        amount: 500.0,
-        type: 'credit',
-        date: DateTime.now().subtract(const Duration(days: 2)),
-        bank: 'SBI',
-      ),
-      Transaction(
-        sender: 'HDFC',
-        message: 'Debited INR 250.00 from A/c ...5678 via ATM',
-        amount: 250.0,
-        type: 'debit',
-        date: DateTime.now().subtract(const Duration(days: 3)),
-        bank: 'HDFC',
-      ),
-    ];
   }
 
   List<Transaction> parseBankSms(List<dynamic> messages) {
     List<Transaction> transactions = [];
+    int skippedPromo = 0;
+    int skippedFailedTxn = 0;
+    int skippedNoEvidence = 0;
+    int skippedNoAmount = 0;
+    int skippedUnknownType = 0;
 
     for (var message in messages) {
-      Transaction? transaction = parseSingleSms(message);
-      if (transaction != null) {
-        transactions.add(transaction);
+      final _ParseResult result = _parseSingleSmsVerbose(message);
+      switch (result.reason) {
+        case _SkipReason.none:
+          if (result.transaction != null) transactions.add(result.transaction!);
+          break;
+        case _SkipReason.notBank:
+          break; // Unrelated SMS volume
+        case _SkipReason.promotional:
+          skippedPromo++;
+          break;
+        case _SkipReason.failedTxn:
+          skippedFailedTxn++;
+          break;
+        case _SkipReason.noEvidence:
+          skippedNoEvidence++;
+          break;
+        case _SkipReason.noAmount:
+          skippedNoAmount++;
+          break;
+        case _SkipReason.unknownType:
+          skippedUnknownType++;
+          break;
       }
     }
 
     debugPrint(
-      'SmsService: Parsed ${transactions.length} transactions from ${messages.length} SMS',
+      'SmsService: Parsed ${transactions.length} transactions from ${messages.length} SMS '
+      '(skipped: $skippedPromo promo, $skippedFailedTxn failed/pending, '
+      '$skippedNoEvidence no-evidence, $skippedNoAmount no-amount, '
+      '$skippedUnknownType unknown-type)',
     );
     return transactions;
   }
 
+  /// Public single-message API — kept for backward compatibility.
   Transaction? parseSingleSms(dynamic message) {
-    if (message is! Map) return null;
+    return _parseSingleSmsVerbose(message).transaction;
+  }
 
-    String body = (message['body'] as String?)?.toLowerCase() ?? '';
+  _ParseResult _parseSingleSmsVerbose(dynamic message) {
+    if (message is! Map) return _ParseResult.skip(_SkipReason.notBank);
+
+    String rawBody = message['body'] as String? ?? '';
+    String body = rawBody.toLowerCase();
     String sender = message['sender'] as String? ?? 'Unknown';
     String senderLower = sender.toLowerCase();
 
     if (!_isBankSms(senderLower, body)) {
-      return null;
+      return _ParseResult.skip(_SkipReason.notBank);
+    }
+
+    if (_isPromotional(body)) {
+      debugPrint('SmsService: Skipped PROMO from "$sender": ${_preview(rawBody)}');
+      return _ParseResult.skip(_SkipReason.promotional);
+    }
+
+    if (_isNonBankingNotification(body)) {
+      debugPrint('SmsService: Skipped NON-BANK from "$sender": ${_preview(rawBody)}');
+      return _ParseResult.skip(_SkipReason.notBank);
+    }
+
+    if (_isFailedOrPending(body)) {
+      debugPrint('SmsService: Skipped FAILED/PENDING txn from "$sender": ${_preview(rawBody)}');
+      return _ParseResult.skip(_SkipReason.failedTxn);
+    }
+
+    if (!_hasTransactionEvidence(body)) {
+      debugPrint('SmsService: Skipped (no evidence) from "$sender": ${_preview(rawBody)}');
+      return _ParseResult.skip(_SkipReason.noEvidence);
     }
 
     double? amount = _extractAmount(body);
     if (amount == null) {
-      debugPrint('SmsService: Skipped SMS (no amount) from "$sender": ${body.substring(0, body.length > 80 ? 80 : body.length)}');
-      return null;
+      debugPrint('SmsService: Skipped (no amount) from "$sender": ${_preview(rawBody)}');
+      return _ParseResult.skip(_SkipReason.noAmount);
     }
 
     String type = _determineTransactionType(body);
     if (type == 'unknown') {
-      debugPrint('SmsService: Skipped SMS (unknown type) from "$sender": ${body.substring(0, body.length > 80 ? 80 : body.length)}');
-      return null;
+      debugPrint('SmsService: Skipped (unknown debit/credit) from "$sender": ${_preview(rawBody)}');
+      return _ParseResult.skip(_SkipReason.unknownType);
     }
 
-    DateTime date = DateTime.fromMillisecondsSinceEpoch(
-      message['date'] as int? ?? DateTime.now().millisecondsSinceEpoch,
-    );
-
+    // Extract real date from body, falling back to message arrival timestamp
+    int fallbackMillis = message['date'] as int? ?? DateTime.now().millisecondsSinceEpoch;
+    DateTime date = _extractDate(body, fallbackMillis);
+    
     String bank = _identifyBank(senderLower, body);
 
     debugPrint('SmsService: Parsed transaction - $bank $type ₹$amount from "$sender"');
 
-    return Transaction(
-      sender: sender,
-      message: message['body'] as String? ?? '',
-      amount: amount,
-      type: type,
-      date: date,
-      bank: bank,
+    return _ParseResult.ok(
+      Transaction(
+        sender: sender,
+        message: rawBody,
+        amount: amount,
+        type: type,
+        date: date,
+        bank: bank,
+      ),
     );
   }
 
+  String _preview(String body) =>
+      body.substring(0, body.length > 80 ? 80 : body.length).replaceAll('\n', ' ');
+
+  // ---------------------------------------------------------------------
+  // Stage 1: Check if sender/body looks like a bank
+  // ---------------------------------------------------------------------
   bool _isBankSms(String sender, String body) {
-    List<String> senderBankPatterns = [
+    const senderBankPatterns = [
       'sbi', 'hdfc', 'icici', 'axis', 'pnb', 'bank', 'bob', 'kotak',
       'idbi', 'union', 'canara', 'indian', 'federal', 'paytm', 'yono',
       'csp', 'imps', 'neft', 'upi', 'bhim',
     ];
 
-    bool senderMatch = senderBankPatterns.any(
-      (pattern) => sender.contains(pattern),
-    );
+    bool senderMatch = senderBankPatterns.any((pattern) => sender.contains(pattern));
 
-    List<String> bodyKeywords = [
+    const bodyKeywords = [
       'debit', 'credit', 'credited', 'debited', 'transaction',
       'account', 'a/c', 'a/c.', 'avl bal', 'available balance',
       'atm', 'upi', 'neft', 'imps', 'rtgs',
     ];
 
-    bool bodyMatch = bodyKeywords.any(
-      (keyword) => body.contains(keyword),
-    );
+    bool bodyMatch = bodyKeywords.any((keyword) => body.contains(keyword));
 
     return senderMatch || bodyMatch;
   }
 
+  // ---------------------------------------------------------------------
+  // Stage 2: Reject promotional / marketing SMS
+  // ---------------------------------------------------------------------
+  bool _isPromotional(String body) {
+    const promoPhrases = [
+      'cashback up to', 'up to rs', 'upto rs', 'get upto', 'get up to', 
+      'reward point', 'lucky draw', 'gift card', 'bonus point',
+      'apply now', 'click here', 'click on', 'click the link',
+      'download the app', 'download now', 'install now', 'register now',
+      'activate now', 'know more', 'visit nearest branch',
+      'limited period', 'limited time', 'exclusive offer', 'flat off', 
+      '% off', 'pre-approved', 'preapproved', 'pre approved',
+      'do min', 'min. 3 transactions', 'minimum transactions',
+      'earn upto', 'earn up to', 'congratulations',
+      't&c', 't & c', 'terms and conditions', 'terms & conditions',
+      'valid till', 'valid until', 'unsubscribe',
+      'pre-qualified', 'instant loan', 'loan offer', 'credit limit increase',
+      'insurance premium due', 'renew your policy',
+    ];
+    if (promoPhrases.any((k) => body.contains(k))) return true;
+
+    // Word boundaries (\b) prevent false positives like "Wholesale"
+    final promoRegex = RegExp(
+      r'\b(sale|offer|discount|hurry|win|promo|voucher|coupon)\b',
+      caseSensitive: false,
+    );
+    return promoRegex.hasMatch(body);
+  }
+
+  // ---------------------------------------------------------------------
+  // Stage 3: Reject non-banking notifications
+  // ---------------------------------------------------------------------
+  bool _isNonBankingNotification(String body) {
+    const nonTxnKeywords = [
+      'recharge successful', 'recharge failed', 'plan name', 'jio number',
+      'entitlement', 'रिचार्ज सफल', 'प्लान का नाम', 'validity extended',
+      'data benefit', 'talktime balance', 'upi activated', 'upi registration', 
+      'registration is initiated', 'registration initiated', 'you have linked', 
+      "you've linked", 'linked your bank a/c to upi', 'mpin', 'set your upi pin',
+      'never share otp', 'do not share otp', 'do not share your otp',
+      'kyc', 'update your kyc', 'complete your kyc',
+      'hdfcupi', 'sbiupi', 'okaxis', 'oksbi', 'okhdfcbank', 'okicici',
+    ];
+    return nonTxnKeywords.any((k) => body.contains(k));
+  }
+
+  // ---------------------------------------------------------------------
+  // Stage 4: Reject failed or pending transactions
+  // ---------------------------------------------------------------------
+  bool _isFailedOrPending(String body) {
+    const failureKeywords = [
+      'failed', 'declined', 'unsuccessful', 'not processed',
+      'transaction failed', 'payment failed', 'txn failed',
+      'insufficient balance', 'insufficient funds', 'reversed',
+      'refunded due to', 'is pending', 'txn pending', 'will be reversed',
+    ];
+    return failureKeywords.any((k) => body.contains(k));
+  }
+
+  // ---------------------------------------------------------------------
+  // Stage 5: Require transaction evidence
+  // ---------------------------------------------------------------------
+  bool _hasTransactionEvidence(String body) {
+    final accountPattern = RegExp(
+      r'(a\/?c\.?|acct\.?|account)\s*(no\.?)?\s*[x\*]*\d{3,}',
+      caseSensitive: false,
+    );
+    final balancePattern = RegExp(
+      r'(avl\.?\s*bal|available\s*bal(ance)?|bal\s*:\s*rs)',
+      caseSensitive: false,
+    );
+    final refPattern = RegExp(
+      r'\b(ref|rrn|txn\s*id|txn\s*no|upi\s*ref|utr)[:\s#]*[a-z0-9]{4,}',
+      caseSensitive: false,
+    );
+
+    return accountPattern.hasMatch(body) ||
+        balancePattern.hasMatch(body) ||
+        refPattern.hasMatch(body);
+  }
+
+  // ---------------------------------------------------------------------
+  // Stage 6: Extract amount cleanly
+  // ---------------------------------------------------------------------
   double? _extractAmount(String body) {
+    // Strip promotional limits (e.g., "up to Rs 500")
+    final badContext = RegExp(
+      r'(up\s*to|upto|min\.?|minimum|flat)\s*(rs\.?|inr|₹)?\s*\d+(?:,\d{2,3})*(?:\.\d{1,2})?',
+      caseSensitive: false,
+    );
+    
+    // Strip available balances so they aren't parsed as transaction amounts
+    final balanceContext = RegExp(
+      r'(avl\.?\s*bal(ance)?|bal\s*:\s*(rs)?|available\s*balance)\s*(rs\.?|inr|₹|:)?\s*\d+(?:,\d{2,3})*(?:\.\d{1,2})?',
+      caseSensitive: false,
+    );
+    
+    String cleaned = body.replaceAll(badContext, ' ').replaceAll(balanceContext, ' ');
+
+    // 1. General Amount pattern
     RegExp amountRegex = RegExp(
       r'(?:rs\.?|inr|₹|amt\.?|amount[:\s]*)\s*(\d+(?:,\d{2,3})*(?:\.\d{1,2})?)',
       caseSensitive: false,
     );
-    Match? match = amountRegex.firstMatch(body);
-
+    Match? match = amountRegex.firstMatch(cleaned);
     if (match != null) {
       String amountStr = match.group(1)?.replaceAll(',', '') ?? '';
       double? amount = double.tryParse(amountStr);
       if (amount != null && amount > 0) return amount;
     }
 
+    // 2. Debit match fallback (e.g., "Debited 50.00")
     RegExp debitRegex = RegExp(
       r'(?:dr\.?|debited)\s*(?:of\s*)?(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{2,3})*(?:\.\d{1,2})?)',
       caseSensitive: false,
     );
-    Match? debitMatch = debitRegex.firstMatch(body);
+    Match? debitMatch = debitRegex.firstMatch(cleaned);
     if (debitMatch != null) {
       String amountStr = debitMatch.group(1)?.replaceAll(',', '') ?? '';
+      double? amount = double.tryParse(amountStr);
+      if (amount != null && amount > 0) return amount;
+    }
+
+    // 3. Credit match fallback (e.g., "Credited 1000.00")
+    RegExp creditRegex = RegExp(
+      r'(?:cr\.?|credited|received)\s*(?:of\s*)?(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{2,3})*(?:\.\d{1,2})?)',
+      caseSensitive: false,
+    );
+    Match? creditMatch = creditRegex.firstMatch(cleaned);
+    if (creditMatch != null) {
+      String amountStr = creditMatch.group(1)?.replaceAll(',', '') ?? '';
       double? amount = double.tryParse(amountStr);
       if (amount != null && amount > 0) return amount;
     }
@@ -156,38 +306,89 @@ class SmsService {
     return null;
   }
 
+  // ---------------------------------------------------------------------
+  // Stage 7: Determine Debit vs Credit
+  // ---------------------------------------------------------------------
   String _determineTransactionType(String body) {
-    List<String> debitPatterns = [
-      'dr.', 'debit', 'debited', 'withdrawn', 'spent', 'charged',
-      'sent', 'paid', 'transferred', 'payment', 'purchase',
-    ];
-
-    List<String> creditPatterns = [
-      'cr.', 'credit', 'credited', 'deposited', 'received', 'added',
-      'refund', 'cashback',
-    ];
-
-    for (var pattern in debitPatterns) {
-      if (body.contains(pattern)) return 'debit';
+    // Prioritize strong action verbs with word boundaries
+    if (RegExp(r'\b(cr\.?|credited|deposited|received|refund)\b').hasMatch(body)) {
+      return 'credit';
     }
-    for (var pattern in creditPatterns) {
-      if (body.contains(pattern)) return 'credit';
-    }
-
-    if (body.contains('from a/c') || body.contains('from account') ||
-        body.contains('from acct')) {
+    if (RegExp(r'\b(dr\.?|debited|withdrawn|charged)\b').hasMatch(body)) {
       return 'debit';
     }
-    if (body.contains('to a/c') || body.contains('to account') ||
-        body.contains('to acct')) {
+    
+    // Clear account directionality
+    if (body.contains('from a/c') || body.contains('from account') || body.contains('from acct')) {
+      return 'debit';
+    }
+    if (body.contains('to a/c') || body.contains('to account') || body.contains('to acct')) {
+      return 'credit';
+    }
+
+    // Canara-style transfer format
+    final upiTxnToPayee = RegExp(
+      r'upi\s*txn.*thru\s*a\/?c.*\bto\b\s+[a-z]',
+      caseSensitive: false,
+      dotAll: true,
+    );
+    if (upiTxnToPayee.hasMatch(body)) {
+      return 'debit';
+    }
+
+    // Contextual/weak fallback verbs
+    if (RegExp(r'\b(spent|paid|sent|payment|purchase)\b').hasMatch(body)) {
+      return 'debit';
+    }
+    if (RegExp(r'\b(added|cashback)\b').hasMatch(body)) {
       return 'credit';
     }
 
     return 'unknown';
   }
 
+  // ---------------------------------------------------------------------
+  // Stage 8: Extract Date from body
+  // ---------------------------------------------------------------------
+  DateTime _extractDate(String body, int fallbackMillis) {
+    // Standard DD/MM/YYYY or DD-MM-YY formats
+    final dateRegex = RegExp(r'\b(\d{2})[-/.](\d{2})[-/.](\d{2,4})\b');
+    final match = dateRegex.firstMatch(body);
+    
+    if (match != null) {
+      try {
+        int day = int.parse(match.group(1)!);
+        int month = int.parse(match.group(2)!);
+        int year = int.parse(match.group(3)!);
+        
+        if (year < 100) year += 2000;
+        if (month <= 12 && day <= 31) {
+          return DateTime(year, month, day);
+        }
+      } catch (_) {}
+    }
+    
+    // Reversed YYYY:MM:DD format (BOB style)
+    final dateRegexRev = RegExp(r'\b(\d{4})[-:/](\d{2})[-:/](\d{2})\b');
+    final matchRev = dateRegexRev.firstMatch(body);
+    if (matchRev != null) {
+       try {
+          int year = int.parse(matchRev.group(1)!);
+          int month = int.parse(matchRev.group(2)!);
+          int day = int.parse(matchRev.group(3)!);
+          if (month <= 12 && day <= 31) {
+            return DateTime(year, month, day);
+          }
+       } catch (_) {}
+    }
+    
+    return DateTime.fromMillisecondsSinceEpoch(fallbackMillis);
+  }
+
+  // ---------------------------------------------------------------------
+  // Helper: Identify Bank
+  // ---------------------------------------------------------------------
   String _identifyBank(String senderLower, String body) {
-    // Prioritize sender address - it's the bank that sent the SMS (your bank)
     if (senderLower.contains('sbi')) return 'SBI';
     if (senderLower.contains('hdfc')) return 'HDFC';
     if (senderLower.contains('icici')) return 'ICICI';
@@ -203,7 +404,6 @@ class SmsService {
     if (senderLower.contains('paytm')) return 'PAYTM';
     if (senderLower.contains('yono')) return 'SBI';
 
-    // Fallback to message body only if sender doesn't match any known bank
     String bodyLower = body.toLowerCase();
     if (bodyLower.contains('sbi') || bodyLower.contains('yono')) return 'SBI';
     if (bodyLower.contains('hdfc')) return 'HDFC';
@@ -224,11 +424,8 @@ class SmsService {
 
   Future<void> requestSmsPermission() async {
     try {
-      // Request SMS permissions using platform channel
       final bool result = await platform.invokeMethod('requestSmsPermission');
-      if (!result) {
-        throw Exception('SMS permission not granted');
-      }
+      if (!result) throw Exception('SMS permission not granted');
     } catch (e) {
       debugPrint('Error requesting SMS permission: $e');
       throw Exception('SMS permission not granted');
@@ -236,7 +433,6 @@ class SmsService {
   }
 
   void startSmsListener(Function(dynamic) onSmsReceived) {
-    // Set up platform channel listener for incoming SMS
     platform.setMethodCallHandler((call) async {
       if (call.method == 'onSmsReceived') {
         final smsData = call.arguments as Map<dynamic, dynamic>;
@@ -244,4 +440,14 @@ class SmsService {
       }
     });
   }
+}
+
+enum _SkipReason { none, notBank, promotional, failedTxn, noEvidence, noAmount, unknownType }
+
+class _ParseResult {
+  final Transaction? transaction;
+  final _SkipReason reason;
+
+  _ParseResult.ok(this.transaction) : reason = _SkipReason.none;
+  _ParseResult.skip(this.reason) : transaction = null;
 }

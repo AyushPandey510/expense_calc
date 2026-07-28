@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:share_plus/share_plus.dart' show SharePlus, XFile, ShareParams;
 import '../services/database_service.dart';
 import '../models/transaction.dart';
 import '../theme/app_colors.dart';
@@ -173,7 +173,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final file = File('${dir.path}/transactions_report.pdf');
     await file.writeAsBytes(await pdf.save());
 
-    await Share.shareXFiles([XFile(file.path)], text: 'Transactions Report');
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path)],
+        text: 'Transactions Report',
+      ),
+    );
   }
 
   void _showSnack(String message, {bool isError = false}) {
@@ -383,8 +388,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       if (text.contains('interest')) return 'Interest Credit';
       return 'Incoming Credit';
     }
-    if (text.contains('upi') || text.contains('transfer'))
+    if (text.contains('upi') || text.contains('transfer')) {
       return 'Direct Debit';
+    }
     if (text.contains('atm')) return 'ATM Withdrawal';
     return 'Merchant Payment';
   }
@@ -400,17 +406,20 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     }
     if (text.contains('amazon') ||
         text.contains('shop') ||
-        text.contains('store'))
+        text.contains('store')) {
       return 'Business';
+    }
     if (text.contains('fuel') ||
         text.contains('petrol') ||
         text.contains('uber') ||
-        text.contains('ola'))
+        text.contains('ola')) {
       return 'Transport';
+    }
     if (text.contains('bill') ||
         text.contains('electricity') ||
-        text.contains('recharge'))
+        text.contains('recharge')) {
       return 'Bills';
+    }
     return 'General';
   }
 
@@ -756,8 +765,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   Widget _buildGridView(double horizontalPadding, double width, List<Transaction> transactions) {
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (notification is ScrollStartNotification)
+        if (notification is ScrollStartNotification) {
           _closeDetailPopup();
+        }
         return false;
       },
       child: CustomScrollView(

@@ -529,21 +529,13 @@ class _HomeScreenState extends State<HomeScreen>
       titleSpacing: 20,
       title: Row(
         children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [context.colors.primary, context.colors.primaryDark],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: const Icon(
-              Icons.account_balance_wallet_rounded,
-              color: Colors.white,
-              size: 17,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: Image.asset(
+              'assets/XpenseCalc_logo.png',
+              width: 34,
+              height: 34,
+              fit: BoxFit.contain,
             ),
           ),
           const SizedBox(width: 10),

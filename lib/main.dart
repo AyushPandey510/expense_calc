@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'theme/app_colors.dart';
+import 'screens/splash_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/transactions_screen.dart';
 import 'screens/analysis_screen.dart';
-import 'screens/wallets_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/theme_service.dart';
 
 final ThemeService themeService = ThemeService();
 
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
+  final binding = WidgetsFlutterBinding.ensureInitialized();
+  FlutterNativeSplash.preserve(widgetsBinding: binding);
   runApp(const ExpenseCalcApp());
 }
 
@@ -27,7 +31,7 @@ class ExpenseCalcApp extends StatelessWidget {
           themeMode: themeService.themeMode,
           theme: _buildTheme(AppColors.light, Brightness.light),
           darkTheme: _buildTheme(AppColors.dark, Brightness.dark),
-          home: const MainScreen(),
+          home: const SplashScreen(),
         );
       },
     );
@@ -99,11 +103,13 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   final ValueNotifier<int> _selectedIndex = ValueNotifier<int>(0);
+  final PageController _pageController = PageController();
+  DateTime? _lastBackPress;
 
-  static const List<Widget> _screens = <Widget>[
+  static const List<Widget> _screens = [
     HomeScreen(),
+    TransactionsScreen(),
     AnalysisScreen(),
-    WalletsScreen(),
     SettingsScreen(),
   ];
 
@@ -114,14 +120,14 @@ class _MainScreenState extends State<MainScreen> {
       label: 'Home',
     ),
     _NavItem(
+      icon: Icons.receipt_long_rounded,
+      outlineIcon: Icons.receipt_long_outlined,
+      label: 'Transactions',
+    ),
+    _NavItem(
       icon: Icons.show_chart_rounded,
       outlineIcon: Icons.show_chart_rounded,
       label: 'Analytics',
-    ),
-    _NavItem(
-      icon: Icons.account_balance_wallet_rounded,
-      outlineIcon: Icons.account_balance_wallet_outlined,
-      label: 'Wallets',
     ),
     _NavItem(
       icon: Icons.settings_rounded,
@@ -133,22 +139,52 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     _selectedIndex.dispose();
+    _pageController.dispose();
     super.dispose();
+  }
+
+  void _onNavTap(int index) {
+    _selectedIndex.value = index;
+    _pageController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeInOut,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Scaffold(
-      backgroundColor: c.bg,
-      body: ValueListenableBuilder<int>(
-        valueListenable: _selectedIndex,
-        builder: (context, index, _) =>
-            IndexedStack(index: index, children: _screens),
-      ),
-      bottomNavigationBar: _FloatingNavBar(
-        items: _items,
-        selectedIndex: _selectedIndex,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        final now = DateTime.now();
+        if (_lastBackPress != null &&
+            now.difference(_lastBackPress!) < const Duration(seconds: 2)) {
+          SystemNavigator.pop();
+        } else {
+          _lastBackPress = now;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Press back again to exit'),
+              duration: Duration(seconds: 2),
+            ),
+          );
+        }
+      },
+      child: Scaffold(
+        backgroundColor: c.bg,
+        body: PageView(
+          controller: _pageController,
+          onPageChanged: (i) => _selectedIndex.value = i,
+          children: _screens,
+        ),
+        bottomNavigationBar: _FloatingNavBar(
+          items: _items,
+          selectedIndex: _selectedIndex,
+          onTap: _onNavTap,
+        ),
       ),
     );
   }
@@ -169,8 +205,13 @@ class _NavItem {
 class _FloatingNavBar extends StatelessWidget {
   final List<_NavItem> items;
   final ValueNotifier<int> selectedIndex;
+  final void Function(int) onTap;
 
-  const _FloatingNavBar({required this.items, required this.selectedIndex});
+  const _FloatingNavBar({
+    required this.items,
+    required this.selectedIndex,
+    required this.onTap,
+  });
 
   static const _decoration = BoxDecoration(
     color: Color(0xFFFFFFFF),
@@ -201,7 +242,7 @@ class _FloatingNavBar extends StatelessWidget {
                 return Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => selectedIndex.value = i,
+                    onTap: () => onTap(i),
                     child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       decoration: BoxDecoration(

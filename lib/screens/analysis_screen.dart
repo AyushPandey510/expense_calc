@@ -5,7 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:share_plus/share_plus.dart' show SharePlus, XFile, ShareParams;
 import '../services/database_service.dart';
 import '../theme/app_colors.dart';
 
@@ -44,11 +44,11 @@ class _AnalysisScreenState extends State<AnalysisScreen>
     super.initState();
     _animController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 500),
+      duration: const Duration(milliseconds: 600),
     );
     _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
     _slideAnim = Tween<Offset>(
-      begin: const Offset(0, 0.02),
+      begin: const Offset(0, 0.12),
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _animController, curve: Curves.easeOutCubic));
     _loadAnalysisData();
@@ -92,8 +92,9 @@ class _AnalysisScreenState extends State<AnalysisScreen>
       }
     } finally {
       if (mounted) {
+        _animController.reset();
         setState(() => _isLoading = false);
-        _animController.forward(from: 0);
+        _animController.forward();
       }
     }
   }
@@ -208,7 +209,12 @@ class _AnalysisScreenState extends State<AnalysisScreen>
     final file = File('${dir.path}/spending_report.pdf');
     await file.writeAsBytes(await pdf.save());
 
-    await Share.shareXFiles([XFile(file.path)], text: 'Spending Analysis Report');
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path)],
+        text: 'Spending Analysis Report',
+      ),
+    );
   }
 
   void _applyFilter(int days) {

@@ -209,9 +209,20 @@ class SmsService {
       "you've linked", 'linked your bank a/c to upi', 'mpin', 'set your upi pin',
       'never share otp', 'do not share otp', 'do not share your otp',
       'kyc', 'update your kyc', 'complete your kyc',
-      'hdfcupi', 'sbiupi', 'okaxis', 'oksbi', 'okhdfcbank', 'okicici',
     ];
-    return nonTxnKeywords.any((k) => body.contains(k));
+    if (nonTxnKeywords.any((k) => body.contains(k))) return true;
+
+    // 'hdfcupi', 'sbiupi', 'okaxis', 'oksbi', 'okhdfcbank', 'okicici' are
+    // UPI-handle suffixes (e.g. someone@oksbi). They only indicate a
+    // non-transactional notification (activation/registration) when NOT
+    // preceded by "@" — otherwise they're just part of a payer/payee's UPI
+    // ID inside a genuine transaction message, and treating them as
+    // non-banking was silently dropping real transactions.
+    final okBankSuffix = RegExp(
+      r'(?<!@)\b(hdfcupi|sbiupi|okaxis|oksbi|okhdfcbank|okicici)\b',
+      caseSensitive: false,
+    );
+    return okBankSuffix.hasMatch(body);
   }
 
   // ---------------------------------------------------------------------
@@ -310,14 +321,31 @@ class SmsService {
   // Stage 7: Determine Debit vs Credit
   // ---------------------------------------------------------------------
   String _determineTransactionType(String body) {
-    // Prioritize strong action verbs with word boundaries
-    if (RegExp(r'\b(cr\.?|credited|deposited|received|refund)\b').hasMatch(body)) {
-      return 'credit';
+    // Many real bank messages mention BOTH a debit-side and a credit-side
+    // keyword in one message, e.g.:
+    //   "Dr. from A/C X and Cr. to payee@upi"          (BOB transfer format)
+    //   "A/c debited Rs.250 & credited to merchant"    (ICICI transfer format)
+    // In both cases the "credited"/"cr." refers to the *recipient*, not the
+    // account holder — but a simple "check credit keywords first" approach
+    // would misclassify these as credits.
+    //
+    // Bank SMS conventionally state the account holder's own action first
+    // and describe the counterparty/recipient second, so when both signals
+    // are present we trust whichever one appears earliest in the message
+    // rather than always favoring credit.
+    final creditMatch =
+        RegExp(r'\b(cr\.?|credited|deposited|received|refund)\b', caseSensitive: false)
+            .firstMatch(body);
+    final debitMatch =
+        RegExp(r'\b(dr\.?|debited|withdrawn|charged)\b', caseSensitive: false)
+            .firstMatch(body);
+
+    if (creditMatch != null && debitMatch != null) {
+      return creditMatch.start < debitMatch.start ? 'credit' : 'debit';
     }
-    if (RegExp(r'\b(dr\.?|debited|withdrawn|charged)\b').hasMatch(body)) {
-      return 'debit';
-    }
-    
+    if (creditMatch != null) return 'credit';
+    if (debitMatch != null) return 'debit';
+
     // Clear account directionality
     if (body.contains('from a/c') || body.contains('from account') || body.contains('from acct')) {
       return 'debit';

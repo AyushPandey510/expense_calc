@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
@@ -101,10 +102,13 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+class _MainScreenState extends State<MainScreen>
+    with SingleTickerProviderStateMixin {
   final ValueNotifier<int> _selectedIndex = ValueNotifier<int>(0);
   final PageController _pageController = PageController();
   DateTime? _lastBackPress;
+  late final AnimationController _spinController;
+  late final Animation<double> _spinAnim;
 
   static const List<Widget> _screens = [
     HomeScreen(),
@@ -137,19 +141,51 @@ class _MainScreenState extends State<MainScreen> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    // 360° spin used when navigating via the bottom bar: the whole app
+    // rotates once around its vertical axis before settling on the target tab.
+    _spinController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+    );
+    _spinAnim = CurvedAnimation(
+      parent: _spinController,
+      curve: Curves.easeInOutCubic,
+    );
+    // Guarantee the controller always lands on the finished (360°) value,
+    // even if a tap interrupts a run that is mid-flight.
+    _spinController.addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        _spinController.value = 1;
+      } else if (status == AnimationStatus.dismissed) {
+        _spinController.value = 0;
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    _spinController.dispose();
     _selectedIndex.dispose();
     _pageController.dispose();
     super.dispose();
   }
 
   void _onNavTap(int index) {
+    if (index == _selectedIndex.value) return;
+    // Jump straight to the target tab, then spin the app once to reveal it.
+    _pageController.jumpToPage(index);
     _selectedIndex.value = index;
-    _pageController.animateToPage(
-      index,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
-    );
+    _playTabSpin();
+  }
+
+  /// Always restarts the 360° spin cleanly from 0 and lets it run to
+  /// completion. A tap mid-spin restarts from 0 rather than leaving the
+  /// controller stuck between frames.
+  void _playTabSpin() {
+    _spinController.stop();
+    _spinController.forward(from: 0);
   }
 
   @override
@@ -173,17 +209,29 @@ class _MainScreenState extends State<MainScreen> {
           );
         }
       },
-      child: Scaffold(
-        backgroundColor: c.bg,
-        body: PageView(
-          controller: _pageController,
-          onPageChanged: (i) => _selectedIndex.value = i,
-          children: _screens,
-        ),
-        bottomNavigationBar: _FloatingNavBar(
-          items: _items,
-          selectedIndex: _selectedIndex,
-          onTap: _onNavTap,
+      child: AnimatedBuilder(
+        animation: _spinAnim,
+        builder: (context, child) {
+          return Transform(
+            alignment: Alignment.center,
+            transform: Matrix4.identity()
+              ..setEntry(3, 2, 0.0012)
+              ..rotateY(_spinAnim.value * 2 * math.pi),
+            child: child,
+          );
+        },
+        child: Scaffold(
+          backgroundColor: c.bg,
+          body: PageView(
+            controller: _pageController,
+            onPageChanged: (i) => _selectedIndex.value = i,
+            children: _screens,
+          ),
+          bottomNavigationBar: _FloatingNavBar(
+            items: _items,
+            selectedIndex: _selectedIndex,
+            onTap: _onNavTap,
+          ),
         ),
       ),
     );

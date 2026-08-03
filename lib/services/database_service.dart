@@ -24,7 +24,7 @@ class DatabaseService {
     String path = join(await getDatabasesPath(), 'transactions.db');
     return await openDatabase(
       path,
-      version: 3,
+      version: 6,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -52,8 +52,11 @@ class DatabaseService {
     await db.execute(
       'CREATE INDEX idx_transactions_bank ON transactions(bank)',
     );
+    // Dedup by SMS identity (sender + full message text) rather than by
+    // amount/date, so two genuine transactions that happen to share the same
+    // amount, sender, type and day are not wrongly dropped.
     await db.execute(
-      'CREATE UNIQUE INDEX idx_transactions_dedup ON transactions(sender, amount, date, type)',
+      'CREATE UNIQUE INDEX idx_transactions_dedup ON transactions(sender, message)',
     );
   }
 
@@ -82,6 +85,33 @@ class DatabaseService {
         'CREATE INDEX IF NOT EXISTS idx_transactions_label ON transactions(label)',
       );
     }
+    if (oldVersion < 4) {
+      // Switch dedup from (sender, amount, date, type) to (sender, message)
+      // so messages that only differ in amount/date are still unique.
+      // Existing rows may already violate the new key (duplicate SMS), so
+      // drop all but the most recently inserted row per (sender, message)
+      // before building the index.
+      await db.execute('DROP INDEX IF EXISTS idx_transactions_dedup');
+      await db.execute('''
+        DELETE FROM transactions
+        WHERE id NOT IN (
+          SELECT MAX(id) FROM transactions GROUP BY sender, message
+        )
+      ''');
+      await db.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_dedup ON transactions(sender, message)',
+      );
+    }
+    if (oldVersion < 5) {
+      // v5 temporarily added a deleted_sms tombstone table; v6 removes it
+      // since deletes are meant to be reversible by re-syncing.
+      await db.execute('CREATE TABLE IF NOT EXISTS deleted_sms('
+          'sender TEXT NOT NULL, message TEXT NOT NULL, '
+          'PRIMARY KEY (sender, message))');
+    }
+    if (oldVersion < 6) {
+      await db.execute('DROP TABLE IF EXISTS deleted_sms');
+    }
   }
 
   Future<int> insertTransaction(
@@ -100,6 +130,7 @@ class DatabaseService {
   Future<void> insertTransactions(
     List<transaction_model.Transaction> transactions,
   ) async {
+    if (transactions.isEmpty) return;
     Database db = await database;
     final batch = db.batch();
     for (var transaction in transactions) {
@@ -257,9 +288,10 @@ class DatabaseService {
 
   Future<int> deleteTransaction(int id) async {
     Database db = await database;
-    final rows = await db.delete('transactions', where: 'id = ?', whereArgs: [id]);
+    final rowsDeleted =
+        await db.delete('transactions', where: 'id = ?', whereArgs: [id]);
     changeNotifier.value++;
-    return rows;
+    return rowsDeleted;
   }
 
   Future<int> deleteTransactionsByDateRange(
@@ -267,12 +299,12 @@ class DatabaseService {
     DateTime end,
   ) async {
     Database db = await database;
-    final rows = await db.delete(
+    final rowsDeleted = await db.delete(
       'transactions',
       where: 'date BETWEEN ? AND ?',
       whereArgs: [start.toIso8601String(), end.toIso8601String()],
     );
     changeNotifier.value++;
-    return rows;
+    return rowsDeleted;
   }
 }

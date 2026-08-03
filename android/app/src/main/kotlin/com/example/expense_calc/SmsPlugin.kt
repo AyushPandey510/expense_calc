@@ -36,16 +36,24 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
             }
             "getRecentSms" -> {
                 val days = call.argument<Int>("days") ?: 30
-                getRecentSms(result, days)
+                val limit = call.argument<Int?>("limit")
+                getRecentSms(result, days, limit)
             }
             "requestSmsPermission" -> {
                 requestSmsPermission(result)
+            }
+            "hasSmsPermission" -> {
+                result.success(hasSmsPermission())
             }
             else -> {
                 result.notImplemented()
             }
         }
     }
+
+    private fun hasSmsPermission(): Boolean =
+        ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_SMS) ==
+            PackageManager.PERMISSION_GRANTED
 
     private fun requestSmsPermission(result: Result) {
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_SMS)
@@ -63,12 +71,11 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
     }
 
     private fun getAllSms(result: Result) {
-        getRecentSms(result, 365) // Default to 1 year for getAllSms
+        getRecentSms(result, 365, null) // Default to 1 year for getAllSms
     }
 
-    private fun getRecentSms(result: Result, days: Int) {
-        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_SMS)
-            != PackageManager.PERMISSION_GRANTED) {
+    private fun getRecentSms(result: Result, days: Int, limit: Int?) {
+        if (!hasSmsPermission()) {
             result.error("PERMISSION_DENIED", "SMS permission not granted", null)
             return
         }
@@ -100,12 +107,18 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
                 selectionArgs = null
             }
 
+            val sortOrder = if (limit != null) {
+                "${Telephony.Sms.DATE} DESC LIMIT $limit"
+            } else {
+                "${Telephony.Sms.DATE} DESC"
+            }
+
             val cursor: Cursor? = contentResolver.query(
                 uri,
                 projection,
                 selection,
                 selectionArgs,
-                "${Telephony.Sms.DATE} DESC"
+                sortOrder
             )
 
             cursor?.use {

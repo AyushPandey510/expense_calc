@@ -14,7 +14,6 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   final DatabaseService _dbService = DatabaseService();
   final SmsService _smsService = SmsService();
-  bool _autoSync = true;
 
   void _showSnack(String text, {bool isError = false}) {
     if (!mounted) return;
@@ -119,32 +118,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 context,
                 title: 'General',
                 children: [
-                  SwitchListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-                    secondary: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: context.colors.primarySoft,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(Icons.notifications_rounded, size: 20, color: context.colors.primary),
-                    ),
-                    title: Text(
-                      'Notifications',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: context.colors.ink),
-                    ),
-                    subtitle: Text(
-                      _autoSync ? 'Transaction alerts on' : 'Transaction alerts off',
-                      style: TextStyle(fontSize: 13, color: context.colors.inkMuted),
-                    ),
-                    value: _autoSync,
-                    activeThumbColor: context.colors.primary,
-                    onChanged: (val) {
-                      setState(() => _autoSync = val);
-                      _showSnack(val ? 'Notifications enabled' : 'Notifications disabled');
-                    },
-                  ),
                   _buildTile(
                     onTap: _showThemePicker,
                     icon: isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,

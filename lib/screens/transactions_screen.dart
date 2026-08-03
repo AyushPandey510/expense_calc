@@ -457,30 +457,34 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   // matching HomeScreen. Sync + delete-all live as pastel action chips.
   // ---------------------------------------------------------------------
   PreferredSizeWidget _buildAppBar() {
+    // When this screen is pushed as its own route (e.g. Home → "View All")
+    // it should show a back button. As a tab inside MainScreen the root
+    // navigator has nothing below it, so canPop() is false and we hide it.
+    final canPopRoute = Navigator.of(context).canPop();
+
     return AppBar(
       elevation: 0,
       scrolledUnderElevation: 0,
       backgroundColor: context.colors.bg,
       surfaceTintColor: Colors.transparent,
       automaticallyImplyLeading: false,
-      titleSpacing: 20,
+      leading: canPopRoute
+          ? IconButton(
+              icon: const Icon(Icons.arrow_back_rounded),
+              tooltip: 'Back',
+              onPressed: () => Navigator.of(context).pop(),
+            )
+          : null,
+      titleSpacing: canPopRoute ? 0 : 20,
       title: Row(
         children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [context.colors.primary, context.colors.primaryDark],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: const Icon(
-              Icons.account_balance_wallet_rounded,
-              color: Colors.white,
-              size: 17,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: Image.asset(
+              'assets/XpenseCalc_logo.png',
+              width: 34,
+              height: 34,
+              fit: BoxFit.contain,
             ),
           ),
           const SizedBox(width: 10),

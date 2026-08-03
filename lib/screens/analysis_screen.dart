@@ -379,38 +379,79 @@ class _AnalysisScreenState extends State<AnalysisScreen>
     return AppBar(
       elevation: 0,
       scrolledUnderElevation: 0,
-      centerTitle: false,
       backgroundColor: c.bg,
       surfaceTintColor: Colors.transparent,
-      leading: IconButton(
-        icon: Icon(Icons.arrow_back_ios_new_rounded, color: c.primary, size: 18),
-        onPressed: () => Navigator.of(context).pop(),
-      ),
-      title: Text(
-        'Spending Analysis',
-        style: TextStyle(
-          color: c.primary,
-          fontSize: 19,
-          fontWeight: FontWeight.w800,
-          letterSpacing: -0.2,
-        ),
+      automaticallyImplyLeading: false,
+      titleSpacing: 20,
+      title: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: Image.asset(
+              'assets/XpenseCalc_logo.png',
+              width: 34,
+              height: 34,
+              fit: BoxFit.contain,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            'XpenseCalc',
+            style: TextStyle(
+              color: c.primary,
+              fontSize: 19,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+            ),
+          ),
+        ],
       ),
       actions: [
         IconButton(
-          icon: Icon(Icons.ios_share_rounded, color: c.primary, size: 19),
+          icon: Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.line),
+            ),
+            child: Icon(
+              Icons.ios_share_rounded,
+              color: c.primary,
+              size: 16,
+            ),
+          ),
+          tooltip: 'Share Report',
           onPressed: _shareReport,
         ),
+        const SizedBox(width: 4),
         IconButton(
-          icon: _isLoading
-              ? SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: c.primary),
-                )
-              : Icon(Icons.sync_rounded, color: c.primary, size: 19),
+          icon: Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.line),
+            ),
+            child: _isLoading
+                ? SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: c.primary,
+                    ),
+                  )
+                : Icon(
+                    Icons.sync_rounded,
+                    color: c.primary,
+                    size: 16,
+                  ),
+          ),
+          tooltip: 'Refresh',
           onPressed: _isLoading ? null : _loadAnalysisData,
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 16),
       ],
     );
   }
@@ -647,7 +688,7 @@ class _AnalysisScreenState extends State<AnalysisScreen>
               const Spacer(),
               if (entries.isNotEmpty)
                 TextButton(
-          onPressed: _shareReport,
+                  onPressed: _openSpendingByBankView,
                   style: TextButton.styleFrom(
                     foregroundColor: c.primary,
                     padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1183,6 +1224,21 @@ class _AnalysisScreenState extends State<AnalysisScreen>
     }).toList();
   }
 
+  void _openSpendingByBankView() {
+    final entries = _spendingByBank.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _SpendingByBankView(
+          entries: entries,
+          total: _totalSpending,
+          startDate: _startDate,
+          endDate: _endDate,
+        ),
+      ),
+    );
+  }
+
   String _formatAmount(double amount) {
     if (amount == amount.roundToDouble() && amount < 100000) {
       return NumberFormat('#,##0', 'en_IN').format(amount);
@@ -1274,6 +1330,223 @@ class _SectionTitle extends StatelessWidget {
         fontWeight: FontWeight.w700,
         color: context.colors.ink,
         letterSpacing: -0.2,
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------
+// Full-screen "Spending by Bank" breakdown opened from the card's
+// "View All" action — a clean, readable list of every bank.
+// ---------------------------------------------------------------------
+class _SpendingByBankView extends StatelessWidget {
+  final List<MapEntry<String, double>> entries;
+  final double total;
+  final DateTime startDate;
+  final DateTime endDate;
+
+  const _SpendingByBankView({
+    required this.entries,
+    required this.total,
+    required this.startDate,
+    required this.endDate,
+  });
+
+  String _formatAmount(double amount) {
+    if (amount == amount.roundToDouble() && amount < 100000) {
+      return NumberFormat('#,##0', 'en_IN').format(amount);
+    }
+    return NumberFormat('#,##0.00', 'en_IN').format(amount);
+  }
+
+  String _formatDate(DateTime date) => DateFormat('d MMM yyyy').format(date);
+
+  String _tag(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return '?';
+    return trimmed.split(RegExp(r'\s+')).first.toUpperCase();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Scaffold(
+      backgroundColor: c.bg,
+      appBar: AppBar(
+        title: const Text('Spending by Bank'),
+      ),
+      body: entries.isEmpty
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.inbox_rounded, color: c.inkFaint, size: 40),
+                  const SizedBox(height: 12),
+                  Text(
+                    'No spending data for this range',
+                    style: TextStyle(
+                      color: c.inkMuted,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+              children: [
+                Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [c.primary, c.primaryDark],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(_radius),
+                    boxShadow: [
+                      BoxShadow(
+                        color: c.primary.withValues(alpha: 0.28),
+                        blurRadius: 24,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  padding: const EdgeInsets.all(22),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'TOTAL SPENDING',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white.withValues(alpha: 0.75),
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '₹${_formatAmount(total)}',
+                        style: const TextStyle(
+                          fontSize: 30,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        '${_formatDate(startDate)} – ${_formatDate(endDate)} · ${entries.length} bank${entries.length == 1 ? '' : 's'}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withValues(alpha: 0.85),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+                ...List.generate(entries.length, (index) {
+                  final entry = entries[index];
+                  final pct = total > 0 ? (entry.value / total) * 100 : 0.0;
+                  final color = c.chartSeries[index % c.chartSeries.length];
+                  return _buildBankRow(context, entry.key, entry.value, pct, color);
+                }),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildBankRow(
+    BuildContext context,
+    String name,
+    double amount,
+    double pct,
+    Color color,
+  ) {
+    final c = context.colors;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Text(
+                  _tag(name),
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: color,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.ink,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${pct.toStringAsFixed(1)}% of spending',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: c.inkMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '₹${_formatAmount(amount)}',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: total > 0 ? amount / total : 0,
+              backgroundColor: c.line,
+              valueColor: AlwaysStoppedAnimation<Color>(color),
+              minHeight: 6,
+            ),
+          ),
+        ],
       ),
     );
   }

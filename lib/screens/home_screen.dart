@@ -34,7 +34,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
     _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
     _loadTransactions();
-    _startSmsListener();
     _dbListener = () {
       if (mounted) _loadTransactions();
     };
@@ -48,22 +47,6 @@ class _HomeScreenState extends State<HomeScreen>
     }
     _animController.dispose();
     super.dispose();
-  }
-
-  void _startSmsListener() {
-    _smsService.startSmsListener((message) async {
-      Transaction? transaction = _smsService.parseSingleSms(message);
-      if (transaction != null && mounted) {
-        await _dbService.insertTransaction(transaction);
-        _loadTransactions();
-
-        if (mounted) {
-          _showSnack(
-            'New transaction: ₹${transaction.amount.toStringAsFixed(2)} (${transaction.type})',
-          );
-        }
-      }
-    });
   }
 
   Future<void> _loadTransactions() async {
@@ -234,10 +217,18 @@ class _HomeScreenState extends State<HomeScreen>
             ),
             const SizedBox(height: 4),
             Text(
-              'Choose how far back to scan your messages',
+              'Sync recent messages instantly or scan a wider range',
               style: TextStyle(fontSize: 13, color: context.colors.inkMuted),
             ),
             const SizedBox(height: 18),
+            _syncOption(
+              icon: Icons.bolt_rounded,
+              label: 'Recent Messages',
+              subtitle: 'Last 7 days · instant',
+              onTap: () => _syncSms(7),
+              highlighted: true,
+            ),
+            const SizedBox(height: 10),
             _syncOption(
               icon: Icons.today_rounded,
               label: 'Last 90 Days',
@@ -250,7 +241,6 @@ class _HomeScreenState extends State<HomeScreen>
               label: 'Last 180 Days',
               subtitle: 'Recommended',
               onTap: () => _syncSms(180),
-              highlighted: true,
             ),
             const SizedBox(height: 10),
             _syncOption(

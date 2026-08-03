@@ -17,10 +17,11 @@ import '../models/transaction.dart';
 class SmsService {
   static const platform = MethodChannel('com.example.expense_calc/sms');
 
-  Future<List<Transaction>> getAllSms({int days = 90}) async {
+  Future<List<Transaction>> getAllSms({int days = 90, int? limit}) async {
     try {
       final List<dynamic> result = await platform.invokeMethod('getRecentSms', {
         'days': days,
+        'limit': limit,
       });
       debugPrint('SmsService: Received ${result.length} raw SMS from platform (last $days days)');
       return parseBankSms(result);
@@ -460,13 +461,14 @@ class SmsService {
     }
   }
 
-  void startSmsListener(Function(dynamic) onSmsReceived) {
-    platform.setMethodCallHandler((call) async {
-      if (call.method == 'onSmsReceived') {
-        final smsData = call.arguments as Map<dynamic, dynamic>;
-        onSmsReceived(smsData);
-      }
-    });
+  /// Returns true when the app already holds SMS read permission.
+  Future<bool> hasSmsPermission() async {
+    try {
+      return await platform.invokeMethod('hasSmsPermission') as bool? ?? false;
+    } catch (e) {
+      debugPrint('Error checking SMS permission: $e');
+      return false;
+    }
   }
 }
 

@@ -69,9 +69,13 @@ class _HomeScreenState extends State<HomeScreen>
     setState(() => _isLoading = true);
 
     try {
-      if (mounted) _showSnack('Requesting SMS permission…');
-
-      await _smsService.requestSmsPermission();
+      final status = await _smsService.ensureSmsPermission();
+      if (status != SmsPermissionStatus.granted) {
+        if (mounted) {
+          await _showSmsPermissionDenied(status, retry: () => _syncSms(days));
+        }
+        return;
+      }
 
       if (mounted) {
         final String rangeText = days == 0 ? 'all SMS' : 'last $days days SMS';
@@ -95,6 +99,64 @@ class _HomeScreenState extends State<HomeScreen>
       if (mounted) _showSnack('Error: $e', isError: true);
     } finally {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  /// Friendly guidance when SMS permission is missing. If the user denied
+  /// permanently, offer to jump to the system Settings screen; otherwise
+  /// offer to ask again.
+  Future<void> _showSmsPermissionDenied(
+    SmsPermissionStatus status, {
+    required VoidCallback retry,
+  }) async {
+    final permanently = status == SmsPermissionStatus.deniedPermanently;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        backgroundColor: context.colors.surface,
+        title: Text(
+          permanently ? 'SMS access is blocked' : 'SMS access needed',
+          style: TextStyle(
+            color: context.colors.ink,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Text(
+          permanently
+              ? 'You denied SMS access and the app can no longer ask for it. '
+                  'Open Settings to allow reading bank SMS.'
+              : 'Allow SMS access so the app can read your bank transaction '
+                  'messages. All data stays on your device.',
+          style: TextStyle(color: context.colors.inkMuted),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('cancel'),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: context.colors.inkMuted),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx)
+                .pop(permanently ? 'settings' : 'retry'),
+            child: Text(
+              permanently ? 'Open Settings' : 'Try Again',
+              style: TextStyle(
+                color: context.colors.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (action == 'settings') {
+      await _smsService.openAppSettings();
+    } else if (action == 'retry') {
+      retry();
     }
   }
 

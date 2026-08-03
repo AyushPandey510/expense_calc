@@ -2,9 +2,11 @@ package com.example.expense_calc
 
 import android.Manifest
 import android.content.ContentResolver
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.provider.Settings
 import android.provider.Telephony
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -23,6 +25,7 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
     }
 
     private var pendingResult: Result? = null
+    private var hasRequestedPermission = false
 
     fun registerWith(flutterEngine: FlutterEngine) {
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
@@ -45,6 +48,13 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
             "hasSmsPermission" -> {
                 result.success(hasSmsPermission())
             }
+            "isSmsPermissionPermanentlyDenied" -> {
+                result.success(isSmsPermissionPermanentlyDenied())
+            }
+            "openAppSettings" -> {
+                openAppSettings()
+                result.success(true)
+            }
             else -> {
                 result.notImplemented()
             }
@@ -55,19 +65,51 @@ class SmsPlugin(private val activity: FlutterActivity) : MethodCallHandler {
         ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_SMS) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun requestSmsPermission(result: Result) {
-        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_SMS)
-            != PackageManager.PERMISSION_GRANTED) {
-
-            pendingResult = result
-            ActivityCompat.requestPermissions(
+    /**
+     * True when the user previously denied SMS access AND Android won't show
+     * the rationale dialog again (i.e. the "don't ask again" case) — so the
+     * only way forward is the system Settings screen.
+     */
+    private fun isSmsPermissionPermanentlyDenied(): Boolean {
+        if (hasSmsPermission()) return false
+        return hasRequestedPermission &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(
                 activity,
-                arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS),
-                REQUEST_SMS_PERMISSION
+                Manifest.permission.READ_SMS,
             )
-        } else {
-            result.success(true)
+    }
+
+    private fun openAppSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${activity.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+        } catch (e: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                activity.startActivity(fallback)
+            } catch (ignored: Exception) {
+                // Nothing else we can do.
+            }
         }
+    }
+
+    private fun requestSmsPermission(result: Result) {
+        if (hasSmsPermission()) {
+            result.success(true)
+            return
+        }
+
+        hasRequestedPermission = true
+        pendingResult = result
+        ActivityCompat.requestPermissions(
+            activity,
+            arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS),
+            REQUEST_SMS_PERMISSION
+        )
     }
 
     private fun getAllSms(result: Result) {

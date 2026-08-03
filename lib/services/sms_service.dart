@@ -451,13 +451,49 @@ class SmsService {
     return 'Unknown Bank';
   }
 
-  Future<void> requestSmsPermission() async {
+  /// Outcome of trying to obtain SMS read permission.
+  Future<SmsPermissionStatus> ensureSmsPermission() async {
+    if (await hasSmsPermission()) return SmsPermissionStatus.granted;
+    final granted = await requestSmsPermission();
+    if (granted) return SmsPermissionStatus.granted;
+    if (await isSmsPermissionPermanentlyDenied()) {
+      return SmsPermissionStatus.deniedPermanently;
+    }
+    return SmsPermissionStatus.denied;
+  }
+
+  /// Prompts the user for SMS read permission. Returns whether it was
+  /// granted; never throws on a denial.
+  Future<bool> requestSmsPermission() async {
     try {
       final bool result = await platform.invokeMethod('requestSmsPermission');
-      if (!result) throw Exception('SMS permission not granted');
+      return result;
     } catch (e) {
       debugPrint('Error requesting SMS permission: $e');
-      throw Exception('SMS permission not granted');
+      return false;
+    }
+  }
+
+  /// True when the user has denied SMS access and Android will no longer
+  /// show the permission dialog (so the user must enable it in Settings).
+  Future<bool> isSmsPermissionPermanentlyDenied() async {
+    try {
+      final bool result =
+          await platform.invokeMethod('isSmsPermissionPermanentlyDenied');
+      return result;
+    } catch (e) {
+      debugPrint('Error checking SMS permission state: $e');
+      return false;
+    }
+  }
+
+  /// Opens this app's page in the system Settings so the user can grant SMS
+  /// access manually.
+  Future<void> openAppSettings() async {
+    try {
+      await platform.invokeMethod('openAppSettings');
+    } catch (e) {
+      debugPrint('Error opening app settings: $e');
     }
   }
 
@@ -471,6 +507,9 @@ class SmsService {
     }
   }
 }
+
+/// Outcome of trying to obtain SMS read permission.
+enum SmsPermissionStatus { granted, denied, deniedPermanently }
 
 enum _SkipReason { none, notBank, promotional, failedTxn, noEvidence, noAmount, unknownType }
 
